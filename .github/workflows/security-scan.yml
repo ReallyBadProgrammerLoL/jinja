@@ -1,0 +1,55 @@
+name: Jinja security scan
+on:
+  push:
+    branches: [main]
+  pull_request:
+    branches: [main]
+permissions:
+  contents: read
+jobs:
+  scan:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/checkout@v4
+        with:
+          ref: 5ef70112a1ff19c05324ff889dd30405b1002044
+          path: reference
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+      - run: python -m pip install bandit==1.9.4
+      - name: Scan reference and current code
+        run: |
+          (cd reference && bandit -r src/jinja2 -f json -o ../reference.json --exit-zero)
+          bandit -r src/jinja2 -f json -o current.json --exit-zero
+      - uses: actions/upload-artifact@v4
+        with:
+          name: bandit-reports
+          path: |
+            reference.json
+            current.json
+          if-no-files-found: error
+      - name: Check new findings
+        shell: python
+        run: |
+          import json, re
+          from collections import Counter
+          from pathlib import Path
+          def findings(path):
+              report = json.loads(Path(path).read_text(encoding="utf-8"))
+              if report["errors"] or not report["metrics"]["_totals"]["loc"]:
+                  raise ValueError(f"Incomplete scan: {path}")
+              counts = Counter()
+              for item in report["results"]:
+                  cwe = (item.get("issue_cwe") or {}).get("id", 0)
+                  severity = item["issue_severity"]
+                  if severity == "HIGH" or int(cwe or 0) > 0:
+                      snippet = re.sub(r"(?m)^\d+\s", "", item["code"]).strip()
+                      key = (item["filename"], item["test_id"], severity, cwe, snippet)
+                      counts[key] += 1
+              return counts
+          new = findings("current.json") - findings("reference.json")
+          for (file, rule, severity, cwe, _), count in new.items():
+              print(f"{file} {rule} {severity} CWE-{cwe} x{count}")
+          raise SystemExit(1 if new else 0)
